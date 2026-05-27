@@ -1,0 +1,104 @@
+pipeline {
+agent any
+tools {
+maven 'Maven'
+}
+options {
+disableConcurrentBuilds()
+timeout(time: 30, unit: 'MINUTES')
+}
+environment {
+JENKINS_CONSOLE = "${env.BUILD_URL}console"
+}
+stages {
+stage('Clean Workspace') {
+steps {
+cleanWs()
+}
+}
+stage('Build Path') {
+steps {
+script {
+env.DATE_STRING = new Date().format("yyyy-MM-dd")
+env.DATE_FOLDER =
+"/home/jenkins/gv_monolithic/${env.JOB_NAME}/${env.DATE_STRING}/${env.BUILD_NUMBER}"
+echo "Build folder: ${env.DATE_FOLDER}"
+}
+}
+}
+stage('Git Clone') {
+steps {
+git branch: 'gv-production',
+credentialsId: 'gittest118',
+url: 'http://106.201.231.18/truethic/gc-ethiq-monolithic-api.git'
+sh 'git log -1 --oneline'
+}
+}
+stage('Build & Test') {
+steps {
+sh '''
+mvn clean package -DskipTests=true
+'''
+}
+}
+stage('Store Build Artifact') {
+steps {
+script {
+sh "mkdir -p '${env.DATE_FOLDER}'"
+sh "cp target/ethics-genivis-app*.jar ${env.DATE_FOLDER}/ethics-genivis-app.jar"
+}
+archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
+}
+}
+stage('Deploy via Ansible') {
+steps {
+sh """
+ansible-playbook /etc/ansible/playbooks/genivis_production_new.yml \
+-e job_name=${JOB_NAME} \
+-e build_number=${BUILD_NUMBER}
+"""
+}
+}
+stage('Cleanup Old Builds') {
+steps {
+sh '''
+find /home/jenkins/gv_monolithic/${JOB_NAME} \
+-mindepth 2 -maxdepth 3 \
+-type d \
+-name "[0-9]*" \
+-mtime +7 \
+-exec rm -rf {} +
+'''
+}
+}
+}
+post {
+failure {
+mail from: 'devops@ethiq.io',
+to: 'ashwins@opethic.com, balkrishna.yemul@ethiq.io',
+cc: 'govind.kadgi@ethiq.io',
+subject: "Build Failed: ${env.JOB_NAME} [#${env.BUILD_NUMBER}]",
+body: """\
+The build has FAILED:
+genivis_production
+Build : ${env.BUILD_NUMBER}
+Jenkins Console Output:
+${env.JENKINS_CONSOLE}
+"""
+}
+success {
+mail from: 'devops@ethiq.io',
+to: 'mani@ethiq.io, ashwins@opethic.com, balkrishna.yemul@ethiq.io',
+cc: 'govind.kadgi@ethiq.io',
+subject: "Build Success: ${env.JOB_NAME} [#${env.BUILD_NUMBER}]",
+body: """\
+Hello Team,
+Hope you are doing well.
+genivis_production Build SUCCESS..
+Build : ${env.BUILD_NUMBER}
+Jenkins Console Output:
+${env.JENKINS_CONSOLE}
+"""
+}
+}
+}
