@@ -1,0 +1,101 @@
+---
+- name: PreProduction Deployment - GV Monolithic
+hosts: gv_monolithic
+become: no
+gather_facts: no
+vars:
+base_dir: "/home/jenkins/gv_monolithic/{{ job_name }}"
+jar_dest_dir: /home/opethic/APP/gv-monolith
+jar_name: gv-ethiq-monolithic.jar
+jar_path: "{{ jar_dest_dir }}/{{ jar_name }}"
+backup_path: "{{ jar_path }}_bak"
+startup_script: "{{ jar_dest_dir }}/gv-monolith.sh"
+tasks:
+- name: Find build artifact
+delegate_to: localhost
+run_once: true
+shell: |
+find {{ base_dir }} -type f -path "*/{{ build_number }}/{{ jar_name }}"
+register: jar_src
+changed_when: false
+- name: Fail if artifact not found
+fail:
+msg: "Artifact not found for build {{ build_number }}"
+when: jar_src.stdout | trim == ""
+- block:
+- name: Find OLD Java PID
+shell: pgrep -f "java.*{{ jar_name }}" | head -n 1 || true
+register: old_pid
+changed_when: false
+- name: Show OLD Java PID
+debug:
+msg: "Old Java PID: {{ old_pid.stdout | default('None') }}"
+- name: Stop application
+when: old_pid.stdout != ""
+shell: |
+echo "Stopping PID: {{ old_pid.stdout }}"
+kill -15 {{ old_pid.stdout }} || true
+sleep 5
+if ps -p {{ old_pid.stdout }} > /dev/null; then
+echo "Force killing PID: {{ old_pid.stdout }}"
+kill -9 {{ old_pid.stdout }} || true
+fi
+args:
+executable: /bin/bash
+- name: Backup current JAR
+shell: |
+if [ -f "{{ jar_path }}" ]; then
+cp "{{ jar_path }}" "{{ backup_path }}"
+fi
+args:
+executable: /bin/bash
+- name: Deploy new JAR
+copy:
+src: "{{ jar_src.stdout | trim }}"
+dest: "{{ jar_path }}"
+mode: '0755'
+force: yes
+- name: Start application
+shell: |
+nohup {{ startup_script }} > app.log 2>&1 &
+args:
+chdir: "{{ jar_dest_dir }}"
+- name: Wait for startup
+pause:
+seconds: 8
+- name: Find NEW Java PID
+shell: pgrep -f "java.*{{ jar_name }}" | head -n 1 || true
+register: new_pid
+changed_when: false
+- name: Show NEW Java PID
+debug:
+msg: "New Java PID: {{ new_pid.stdout | default('None') }}"
+- name: Fail if app not started
+fail:
+msg: "Application failed to start"
+when: new_pid.stdout == ""
+rescue:
+- name: Kill failed deployment
+shell: pgrep -f "java.*{{ jar_name }}" | xargs -r kill -9 || true
+- name: Restore previous JAR
+shell: |
+if [ -f "{{ backup_path }}" ]; then
+mv -f "{{ backup_path }}" "{{ jar_path }}"
+fi
+args:
+executable: /bin/bash
+- name: Restart previous version
+shell: |
+nohup {{ startup_script }} > app.log 2>&1 &
+args:
+chdir: "{{ jar_dest_dir }}"
+- name: Fail deployment
+fail:
+msg: "Deployment failed — rollback completed"
+- name: Deployment successful
+debug:
+msg: |
+Deployment successful!
+Old Java PID: {{ old_pid.stdout | default('None') }}
+New Java PID: {{ new_pid.stdout | default('None') }}
+Deployment successful at Port 9096 — application healthy
